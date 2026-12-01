@@ -286,7 +286,7 @@ final class Renderer {
         self.browser = browser
         browser.onPlayVideo = { [weak self] url, title in
             guard let self else { return }
-            self.launch(.media)
+            self.launch(WindowKind.media)
             self.media?.playStream(url, title: title)
         }
         chrome = ChromePanel(device: device)
