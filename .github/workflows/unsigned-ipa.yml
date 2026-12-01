@@ -1,0 +1,36 @@
+# Builds an unsigned Afterglow.ipa for sideloading from Windows (Sideloadly, AltStore) with a
+# free Apple ID; the sideloading tool signs it with your own team and bundle id.
+# Run it from the Actions tab (Run workflow); the .ipa is under the run's Artifacts.
+name: Unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - name: Generate the project
+        working-directory: app
+        run: xcodegen generate
+      - name: Build for device without signing
+        run: |
+          xcodebuild -project app/Afterglow.xcodeproj -scheme Afterglow -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath Builds/ipa \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+      - name: Package the IPA
+        run: |
+          app=$(find Builds/ipa/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          test -n "$app"
+          mkdir -p Payload
+          cp -R "$app" Payload/
+          zip -qry Afterglow-unsigned.ipa Payload
+          ls -lh Afterglow-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Afterglow-unsigned-ipa
+          path: Afterglow-unsigned.ipa
