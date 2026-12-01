@@ -11,7 +11,10 @@ on:
 jobs:
   native:
     name: Native app (Simulator build and tests)
-    runs-on: macos-latest
+    # Xcode 27 is required (app/project.yml); macos-latest lacks it and its arm64 pool left
+    # jobs unacquired. xcode-27 is GitHub's arm64 Xcode 27 image.
+    runs-on: xcode-27
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Install xcodegen

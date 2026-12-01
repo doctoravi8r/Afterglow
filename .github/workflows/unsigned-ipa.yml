@@ -1,36 +1,119 @@
-# Builds an unsigned Afterglow.ipa for sideloading from Windows (Sideloadly, AltStore) with a
-# free Apple ID; the sideloading tool signs it with your own team and bundle id.
-# Run it from the Actions tab (Run workflow); the .ipa is under the run's Artifacts.
+# Fork-only: builds an UNSIGNED Afterglow.ipa for sideloading from Windows (Sideloadly) with a
+# free Apple ID; Sideloadly signs it with your own Apple ID.
+# Start it from the Actions tab (Run workflow); the .ipa is under the run's Artifacts.
+#
+# Runner: the project needs Xcode 27 (app/project.yml, README). `macos-latest` does not carry it,
+# and its arm64 pool left jobs unacquired ("not acquired by Runner of type hosted"). `xcode-27`
+# is GitHub's standard arm64 Xcode 27 image, free on public repositories.
 name: Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle id for the sideloaded app (must differ from the App Store app's)"
+        required: true
+        default: com.doctoravi8r.afterglow
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ipa:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      BUNDLE_ID: ${{ inputs.bundle_id }}
+      DERIVED: ${{ github.workspace }}/build/dd
+      OUT: ${{ github.workspace }}/build/out
     steps:
       - uses: actions/checkout@v4
-      - name: Install xcodegen
-        run: brew install xcodegen
-      - name: Generate the project
+
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i ios || true
+
+      - name: Check the bundle id
+        run: |
+          printf '%s' "$BUNDLE_ID" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' \
+            || { echo "::error::bundle_id must look like com.name.app"; exit 1; }
+
+      # The upstream project signs with its author's team and embeds a Watch app. A free Apple ID
+      # can't use that team, and Sideloadly needs one bundle id it can register: drop both.
+      - name: Make the project buildable without the author's team
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          bid = os.environ["BUNDLE_ID"]
+          p = pathlib.Path("app/project.yml")
+          s = p.read_text()
+          def must(cond, what):
+              if not cond: raise SystemExit(f"project.yml changed upstream, could not {what}")
+          must("DEVELOPMENT_TEAM:" in s, "find DEVELOPMENT_TEAM")
+          s = re.sub(r"^\s*DEVELOPMENT_TEAM:.*\n", "", s, flags=re.M)
+          must("com.wemiller.afterglow" in s, "find the bundle id")
+          s = s.replace("com.wemiller.afterglow", bid)
+          s = re.sub(r"^(\s*bundleIdPrefix:\s*).*$", lambda m: m.group(1) + bid.rsplit(".", 1)[0], s, flags=re.M)
+          block = "    dependencies:\n      - target: AfterglowWatch\n"
+          must(block in s, "find the watch dependency")
+          s = s.replace(block, "", 1)
+          p.write_text(s)
+          w = pathlib.Path("app/AfterglowWatch/Info.plist")
+          w.write_text(w.read_text().replace("com.wemiller.afterglow", bid))
+          PY
+          git --no-pager diff --stat
+
+      - name: Install xcodegen and generate the project
         working-directory: app
-        run: xcodegen generate
-      - name: Build for device without signing
         run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Make sure the Metal toolchain is there
+        run: |
+          xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal -v
+
+      - name: Build (Release, unsigned, device)
+        run: |
+          mkdir -p "$OUT"
+          set -o pipefail
           xcodebuild -project app/Afterglow.xcodeproj -scheme Afterglow -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath Builds/ipa \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
-      - name: Package the IPA
+            -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$OUT/xcodebuild.log" | grep -E "error:|\*\* BUILD" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" "$OUT/xcodebuild.log"
+
+      - name: Package Afterglow-unsigned.ipa
         run: |
-          app=$(find Builds/ipa/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
-          test -n "$app"
-          mkdir -p Payload
-          cp -R "$app" Payload/
-          zip -qry Afterglow-unsigned.ipa Payload
-          ls -lh Afterglow-unsigned.ipa
+          APP="$DERIVED/Build/Products/Release-iphoneos/Afterglow.app"
+          test -d "$APP"
+          find "$APP" -name 'afterglow-video-mirror.js' | grep -q . \
+            || { echo "::error::the video playback fix is missing from the app"; exit 1; }
+          rm -rf "$OUT/Payload" && mkdir -p "$OUT/Payload"
+          cp -R "$APP" "$OUT/Payload/"
+          (cd "$OUT" && zip -qry Afterglow-unsigned.ipa Payload)
+          ls -lh "$OUT/Afterglow-unsigned.ipa"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Afterglow-unsigned-ipa
-          path: Afterglow-unsigned.ipa
+          path: build/out/Afterglow-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build/out/xcodebuild.log
+          if-no-files-found: ignore
