@@ -61,6 +61,9 @@ final class Browser: NSObject, WKScriptMessageHandler, ObservableObject {
     private var saveSoon: Task<Void, Never>?
 
     var current: WebTab? { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : nil }
+    /// A page asked for full screen on a video with an http(s) source: the app's own player shows it
+    /// (with its stereo and 360 formats), since the page's picture never carries hardware video.
+    var onPlayVideo: ((URL, String) -> Void)?
     var isOpen: Bool { !tabs.isEmpty }
 
     init(device: MTLDevice, config: WebBridge.Config, textScalePercent: Int) {
@@ -602,6 +605,11 @@ final class Browser: NSObject, WKScriptMessageHandler, ObservableObject {
             }
             sessionEnded(why: (body["why"] as? String).map { String($0.prefix(120)) } ?? "the page ended it")
         case "startpage": sendLists()
+        case "videofullscreen":
+            guard let text = body["src"] as? String, let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+            let title = (body["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent
+            playNatively(url, title: title)
         case "console":
             let level = body["level"] as? String ?? "log"
             let text = body["text"] as? String ?? ""
@@ -645,6 +653,20 @@ final class Browser: NSObject, WKScriptMessageHandler, ObservableObject {
     }
 
     // MARK: Store
+
+    /// Hands a page's video to the app's player. A normal tab's cookies go along through the shared
+    /// cookie storage, which AVURLAsset reads, for streams that need the page's session; a private
+    /// tab's stay in the tab.
+    private func playNatively(_ url: URL, title: String) {
+        log("[WebXR] Video to the player: \(url.host() ?? "?")")
+        guard let tab = current, !tab.isPrivate else { onPlayVideo?(url, title); return }
+        let store = tab.webView.configuration.websiteDataStore.httpCookieStore
+        Task { @MainActor [weak self] in
+            let cookies = await store.allCookies()
+            for cookie in cookies { HTTPCookieStorage.shared.setCookie(cookie) }
+            self?.onPlayVideo?(url, title)
+        }
+    }
 
     private func tabChanged(_ tab: WebTab) {
         if let url = tab.url?.absoluteString, url.hasPrefix("afterglow://") {

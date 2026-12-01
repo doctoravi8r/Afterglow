@@ -284,6 +284,11 @@ final class Renderer {
                                       screenPixels: SIMD2(screen.pixelWidth, screen.pixelHeight), renderScale: settings.renderScalePercent)
         let browser = Browser(device: device, config: config, textScalePercent: settings.textScalePercent)
         self.browser = browser
+        browser.onPlayVideo = { [weak self] url, title in
+            guard let self else { return }
+            self.launch(.media)
+            self.media?.playStream(url, title: title)
+        }
         chrome = ChromePanel(device: device)
         browser.open(in: uiWindow, head: lastHead, launchURL: settings.launchURL.flatMap { URL(string: WebBridge.normalizeAddress($0)) })
         layoutPanels()

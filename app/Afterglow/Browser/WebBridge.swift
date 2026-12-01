@@ -46,9 +46,10 @@ enum WebBridge {
         } else {
             log("[WebXR] The WebXR shim is missing from the bundle")
         }
-        // Page snapshots leave out hardware-decoded video; this copies playing videos into canvases.
+        // Page snapshots leave out hardware-decoded video: this copies playing videos into canvases and
+        // answers full-screen requests. At document start, so players see full screen as available.
         if let mirror = Bundle.main.url(forResource: "afterglow-video-mirror", withExtension: "js"), let text = try? String(contentsOf: mirror, encoding: .utf8) {
-            scripts.append(WKUserScript(source: text, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+            scripts.append(WKUserScript(source: text, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         } else {
             log("[WebXR] The video mirror script is missing from the bundle")
         }

@@ -594,6 +594,21 @@ final class MediaApp {
         layoutControls()
     }
 
+    /// A web page's video, streamed: its kind and stereo layout guessed from the page's title
+    /// ("360", "180", "SBS", "3D", "over-under"); the Format button corrects a wrong guess.
+    func playStream(_ url: URL, title: String) {
+        let name = title.lowercased()
+        let kind: MediaItem.Kind = name.contains("360") ? .video360 : name.contains("180") ? .video180 : .video
+        var item = MediaItem(id: "web:" + url.absoluteString, kind: kind, title: title, date: nil, pixelSize: .zero,
+                             duration: 0, asset: nil, fileURL: url)
+        if ["over-under", "over under", "top-bottom", "top bottom", "top/bottom"].contains(where: { name.contains($0) }) {
+            item.fileLayout = .topBottom
+        } else if ["sbs", "side by side", "side-by-side", "3d"].contains(where: { name.contains($0) }) {
+            item.fileLayout = .sideBySide
+        }
+        view(item)
+    }
+
     private func exitViewer() {
         player.close()
         picture = nil
