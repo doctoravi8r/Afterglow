@@ -29,6 +29,41 @@
   }
   function say(text) { try { console.log('[Afterglow] ' + text); } catch (e) { /* no console */ } }
 
+  // A stream the page builds itself (hls.js and the like, a blob: source) still comes from an HLS
+  // playlist: note the last one the page fetched, which the app's player can play directly.
+  var manifest = null;
+  function noteUrl(u) {
+    try {
+      var text = String(u && u.url ? u.url : u);
+      if (/\.m3u8(\?|#|$)/i.test(text)) {
+        var abs = new URL(text, location.href).href;
+        if (abs !== manifest) { manifest = abs; say('HLS playlist seen: ' + abs.split('?')[0].slice(0, 120)); }
+      }
+    } catch (e) { /* not a URL */ }
+  }
+  (function () {
+    var open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) { noteUrl(url); return open.apply(this, arguments); };
+    if (window.fetch) {
+      var nativeFetch = window.fetch;
+      window.fetch = function (input) { noteUrl(input); return nativeFetch.apply(this, arguments); };
+    }
+  })();
+
+  // What the app's player can be given for this video, if anything.
+  function playableUrl(video) {
+    var kind = sourceKind(video);
+    if (kind === 'file' || kind === 'hls') return video.currentSrc || video.src;
+    if (kind === 'stream' && manifest) return manifest;
+    return null;
+  }
+
+  // VR sites' videos are mostly 180-degree side by side: say so to the player's format guess.
+  function formatHint() {
+    var text = (document.title + ' ' + location.host).toLowerCase();
+    return /(^|[^a-z])vr|vr($|[^a-z])|180|360|sbs|3d/.test(text) ? 'vr' : '';
+  }
+
   function sourceKind(video) {
     var src = video.currentSrc || video.src || '';
     if (video.mediaKeys || video.webkitKeys) return 'protected';
@@ -318,7 +353,7 @@
     if (video && (kind === 'file' || kind === 'hls')) {
       say('full screen: ' + kind + ' video to the app player');
       try { video.pause(); } catch (e) { /* fine */ }
-      post({ event: 'videofullscreen', src: video.currentSrc || video.src, title: document.title || '' });
+      post({ event: 'videofullscreen', src: video.currentSrc || video.src, title: document.title || '', hint: formatHint() });
       return Promise.resolve();
     }
     say('full screen: ' + kind + ' video fills the window');
@@ -452,8 +487,11 @@
       }, 150);
     });
     mirror.app = button('\u25B6 Afterglow', function () {
+      var url = playableUrl(video);
+      if (!url) return;
       try { video.pause(); } catch (e) { /* fine */ }
-      post({ event: 'videofullscreen', src: video.currentSrc || video.src, title: document.title || '' });
+      say('to the app player: ' + url.split('?')[0].slice(0, 120));
+      post({ event: 'videofullscreen', src: url, title: document.title || '', hint: formatHint() });
     });
     mirror.full = button('\u26F6', function () {
       if (fullElement) exitFull(); else fill(playerOf(video));
@@ -468,8 +506,7 @@
     mirror.time.textContent = clock(video.currentTime) + ' / ' + clock(d);
     mirror.play.textContent = video.paused ? '\u25B6' : '\u23F8';
     mirror.skip.style.display = skipButton() ? '' : 'none';
-    var kind = sourceKind(video);
-    mirror.app.style.display = kind === 'file' || kind === 'hls' ? '' : 'none';
+    mirror.app.style.display = playableUrl(video) ? '' : 'none';
     mirror.full.textContent = fullElement ? '\u2715' : '\u26F6';
   }
 

@@ -596,14 +596,17 @@ final class MediaApp {
 
     /// A web page's video, streamed: its kind and stereo layout guessed from the page's title
     /// ("360", "180", "SBS", "3D", "over-under"); the Format button corrects a wrong guess.
-    func playStream(_ url: URL, title: String) {
+    /// `hint` is "vr" when the page or its site looked like VR video: 180-degree side by side then,
+    /// unless the title says otherwise.
+    func playStream(_ url: URL, title: String, hint: String = "") {
         let name = title.lowercased()
-        let kind: MediaItem.Kind = name.contains("360") ? .video360 : name.contains("180") ? .video180 : .video
+        let vr = hint == "vr"
+        let kind: MediaItem.Kind = name.contains("360") ? .video360 : (name.contains("180") || vr) ? .video180 : .video
         var item = MediaItem(id: "web:" + url.absoluteString, kind: kind, title: title, date: nil, pixelSize: .zero,
                              duration: 0, asset: nil, fileURL: url)
         if ["over-under", "over under", "top-bottom", "top bottom", "top/bottom"].contains(where: { name.contains($0) }) {
             item.fileLayout = .topBottom
-        } else if ["sbs", "side by side", "side-by-side", "3d"].contains(where: { name.contains($0) }) {
+        } else if vr || ["sbs", "side by side", "side-by-side", "3d"].contains(where: { name.contains($0) }) {
             item.fileLayout = .sideBySide
         }
         view(item)

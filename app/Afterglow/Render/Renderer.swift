@@ -286,10 +286,10 @@ final class Renderer {
                                       screenPixels: SIMD2(screen.pixelWidth, screen.pixelHeight), renderScale: settings.renderScalePercent)
         let browser = Browser(device: device, config: config, textScalePercent: settings.textScalePercent)
         self.browser = browser
-        browser.onPlayVideo = { [weak self] url, title in
+        browser.onPlayVideo = { [weak self] url, title, hint in
             guard let self else { return }
             self.launch(WindowKind.media)
-            self.media?.playStream(url, title: title)
+            self.media?.playStream(url, title: title, hint: hint)
         }
         browser.onTheater = { [weak self] on in
             guard let self, let w = self.windows?.window(WindowKind.browser) else { return }
