@@ -21,6 +21,8 @@
   window.__afterglowVideoMirror = true;
 
   var MAX_WIDTH = 1920;
+  var lastVideo = null;           // the video played last, in the document or not
+  var inSession = false;          // an immersive session has the screen: nothing to copy
   var mirrors = new Map();        // video -> mirror
   var logged = new WeakSet();
 
@@ -112,12 +114,13 @@
     style.objectFit = videoStyle.objectFit || 'contain';
     style.borderRadius = videoStyle.borderRadius;
     if (mirror.bar) {
-      var shown = barWanted(video);
+      var target = mirror.target || video;
+      var shown = !!mirror.bar && barWanted(target);
       mirror.bar.style.display = shown ? 'flex' : 'none';
       if (shown) {
         setBox(mirror.bar, rect.left, rect.top, rect.width, Math.min(52, rect.height), fixed);
         mirror.bar.style.zIndex = videoStyle.zIndex;
-        updateBar(video, mirror);
+        updateBar(target, mirror);
       }
     }
     return true;
@@ -220,7 +223,9 @@
   // Media events don't bubble and don't leave shadow trees: listen in the capture phase, hook
   // play(), and look again every half second for anything that started another way.
   ['playing', 'play'].forEach(function (name) {
-    document.addEventListener(name, function (e) { if (e.target instanceof HTMLVideoElement) attach(e.target); }, true);
+    document.addEventListener(name, function (e) {
+      if (e.target instanceof HTMLVideoElement) { lastVideo = e.target; attach(e.target); }
+    }, true);
   });
   document.addEventListener('pause', function (e) { if (e.target instanceof HTMLVideoElement) stop(e.target); }, true);
   document.addEventListener('seeked', function (e) { var m = mirrors.get(e.target); if (m) draw(e.target, m); }, true);
@@ -230,6 +235,7 @@
     var result = nativePlay.apply(this, arguments);
     var video = this;
     if (video instanceof HTMLVideoElement) {
+      lastVideo = video;
       if (result && result.then) result.then(function () { attach(video); }, function () {});
       else setTimeout(function () { attach(video); }, 0);
     }
@@ -509,6 +515,76 @@
     mirror.app.style.display = playableUrl(video) ? '' : 'none';
     mirror.full.textContent = fullElement ? '\u2715' : '\u26F6';
   }
+
+
+  // ---- WebGL canvases -------------------------------------------------------------------------
+  //
+  // The snapshots leave out WebGL too (bugs.webkit.org 198107): a site whose player draws its
+  // video through WebGL (VR players, 360 viewers) showed a black box. Its WebGL contexts keep
+  // their drawing buffer, so each visible one is copied into a 2D canvas laid over it, about 30
+  // times a second, and gets the video bar for the video the page played last. Not during an
+  // immersive session, which shows the page itself.
+
+  var glCanvases = new Set();
+  var glMirrors = new Map();
+  var nativeGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    if (/^(webgl2?|experimental-webgl)$/.test(type)) {
+      var context = nativeGetContext.call(this, type, Object.assign({}, attrs || {}, { preserveDrawingBuffer: true }));
+      if (context && !this.dataset.afterglowVideoMirror) glCanvases.add(this);
+      return context;
+    }
+    return nativeGetContext.apply(this, arguments);
+  };
+
+  if (navigator.xr && navigator.xr.requestSession) {
+    var nativeRequest = navigator.xr.requestSession;
+    navigator.xr.requestSession = function (mode) {
+      var result = nativeRequest.apply(navigator.xr, arguments);
+      if (mode !== 'inline' && result && result.then) result.then(function (session) {
+        inSession = true;
+        glMirrors.forEach(function (m) { m.canvas.style.display = 'none'; if (m.bar) m.bar.style.display = 'none'; });
+        try { session.addEventListener('end', function () { inSession = false; }); } catch (e) { inSession = false; }
+      }, function () {});
+      return result;
+    };
+  }
+
+  var lastCopy = 0;
+  function copyCanvases(now) {
+    requestAnimationFrame(copyCanvases);
+    if (inSession || now - lastCopy < 30) return;
+    lastCopy = now;
+    glCanvases.forEach(function (gl) {
+      var mirror = glMirrors.get(gl);
+      if (!gl.isConnected) {
+        if (mirror) { [mirror.canvas, mirror.bar].forEach(function (el) { if (el && el.parentNode) el.parentNode.removeChild(el); }); glMirrors.delete(gl); }
+        glCanvases.delete(gl);
+        return;
+      }
+      if (!gl.width || !gl.height) return;
+      if (!mirror) {
+        var canvas = document.createElement('canvas');
+        canvas.setAttribute('aria-hidden', 'true');
+        canvas.dataset.afterglowVideoMirror = '';
+        canvas.style.cssText = 'position:absolute;pointer-events:none;margin:0;padding:0;border:0;background:#000;display:none;';
+        mirror = { canvas: canvas, context: canvas.getContext('2d'), bar: null, target: null };
+        glMirrors.set(gl, mirror);
+        say('copying a WebGL canvas ' + gl.width + 'x' + gl.height + ' on ' + location.host);
+      }
+      if (lastVideo && mirror.target !== lastVideo) {
+        if (mirror.bar && mirror.bar.parentNode) mirror.bar.parentNode.removeChild(mirror.bar);
+        mirror.target = lastVideo;
+        mirror.bar = makeBar(lastVideo, mirror);
+      }
+      var width = Math.min(gl.width, MAX_WIDTH);
+      var height = Math.round(width * gl.height / gl.width);
+      if (mirror.canvas.width !== width || mirror.canvas.height !== height) { mirror.canvas.width = width; mirror.canvas.height = height; }
+      if (!place(gl, mirror)) return;
+      try { mirror.context.drawImage(gl, 0, 0, width, height); } catch (e) { /* lost context */ }
+    });
+  }
+  requestAnimationFrame(copyCanvases);
 
   // ---- Video in WebGL (a page's own VR player) ------------------------------------------------
   //
