@@ -64,6 +64,9 @@ final class Browser: NSObject, WKScriptMessageHandler, ObservableObject {
     /// A page asked for full screen on a video with an http(s) source: the app's own player shows it
     /// (with its stereo and 360 formats), since the page's picture never carries hardware video.
     var onPlayVideo: ((URL, String) -> Void)?
+    /// A page filled its window with a video (its full screen): true to make the window as large
+    /// as it goes, false to put it back.
+    var onTheater: ((Bool) -> Void)?
     var isOpen: Bool { !tabs.isEmpty }
 
     init(device: MTLDevice, config: WebBridge.Config, textScalePercent: Int) {
@@ -605,6 +608,8 @@ final class Browser: NSObject, WKScriptMessageHandler, ObservableObject {
             }
             sessionEnded(why: (body["why"] as? String).map { String($0.prefix(120)) } ?? "the page ended it")
         case "startpage": sendLists()
+        case "videofill":
+            onTheater?(body["on"] as? Bool ?? false)
         case "videofullscreen":
             guard let text = body["src"] as? String, let url = URL(string: text),
                   let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }

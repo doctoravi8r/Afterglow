@@ -71,6 +71,8 @@ final class Renderer {
     private var quadBufferIndex = 0
     /// The browser and its panels in the scene; nil until opened.
     private(set) var browser: Browser?
+    /// The browser window's size before a page's video filled it, to go back to.
+    private var theaterSizeIndex: Int?
     private var chrome: ChromePanel?
     private var keyboard: KeyboardPanel?
     private var uiWindow: UIWindow?
@@ -288,6 +290,18 @@ final class Renderer {
             guard let self else { return }
             self.launch(WindowKind.media)
             self.media?.playStream(url, title: title)
+        }
+        browser.onTheater = { [weak self] on in
+            guard let self, let w = self.windows?.window(WindowKind.browser) else { return }
+            if on {
+                if self.theaterSizeIndex == nil { self.theaterSizeIndex = w.sizeIndex }
+                w.sizeIndex = AppWindow.widths.count - 1
+            } else if let previous = self.theaterSizeIndex {
+                w.sizeIndex = previous
+                self.theaterSizeIndex = nil
+            }
+            w.pane.widthMeters = AppWindow.widths[w.sizeIndex]
+            log(String(format: "[Home] Browser window %.1f m wide (%@)", w.pane.widthMeters, on ? "video full screen" : "back"))
         }
         chrome = ChromePanel(device: device)
         browser.open(in: uiWindow, head: lastHead, launchURL: settings.launchURL.flatMap { URL(string: WebBridge.normalizeAddress($0)) })

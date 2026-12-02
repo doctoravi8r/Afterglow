@@ -69,22 +69,40 @@
     var videoStyle = getComputedStyle(video);
     var visible = rect.width > 1 && rect.height > 1 && videoStyle.visibility !== 'hidden' && videoStyle.display !== 'none';
     style.display = visible ? 'block' : 'none';
-    if (!visible) return;
-    if (videoStyle.position === 'fixed') {
-      style.position = 'fixed';
-      style.left = rect.left + 'px';
-      style.top = rect.top + 'px';
-    } else {
-      style.position = 'absolute';
-      var origin = containingOrigin(mirror.canvas);
-      style.left = (rect.left - origin.left) + 'px';
-      style.top = (rect.top - origin.top) + 'px';
-    }
-    style.width = rect.width + 'px';
-    style.height = rect.height + 'px';
+    if (mirror.bar && mirror.bar.parentNode !== parent) parent.insertBefore(mirror.bar, mirror.canvas.nextSibling);
+    if (!visible) { if (mirror.bar) mirror.bar.style.display = 'none'; return false; }
+    var fixed = videoStyle.position === 'fixed';
+    setBox(mirror.canvas, rect.left, rect.top, rect.width, rect.height, fixed);
     style.zIndex = videoStyle.zIndex;
     style.objectFit = videoStyle.objectFit || 'contain';
     style.borderRadius = videoStyle.borderRadius;
+    if (mirror.bar) {
+      var shown = barWanted(video);
+      mirror.bar.style.display = shown ? 'flex' : 'none';
+      if (shown) {
+        setBox(mirror.bar, rect.left, rect.top, rect.width, Math.min(52, rect.height), fixed);
+        mirror.bar.style.zIndex = videoStyle.zIndex;
+        updateBar(video, mirror);
+      }
+    }
+    return true;
+  }
+
+  // Lays an element of ours over a viewport rectangle, from its own containing block.
+  function setBox(el, left, top, width, height, fixed) {
+    var style = el.style;
+    if (fixed) {
+      style.position = 'fixed';
+      style.left = left + 'px';
+      style.top = top + 'px';
+    } else {
+      style.position = 'absolute';
+      var origin = containingOrigin(el);
+      style.left = (left - origin.left) + 'px';
+      style.top = (top - origin.top) + 'px';
+    }
+    style.width = width + 'px';
+    style.height = height + 'px';
   }
 
   function draw(video, mirror) {
@@ -96,7 +114,7 @@
       mirror.canvas.width = width;
       mirror.canvas.height = height;
     }
-    place(video, mirror);
+    if (!place(video, mirror)) return;  // out of sight (a VR player's hidden video): no copying
     try {
       mirror.context.drawImage(video, 0, 0, width, height);
       mirror.frames++;
@@ -136,7 +154,8 @@
       canvas.dataset.afterglowVideoMirror = '';
       canvas.style.cssText = 'position:absolute;pointer-events:none;margin:0;padding:0;border:0;background:#000;display:none;';
       mirror = { canvas: canvas, context: canvas.getContext('2d'), frameHandle: 0, timerHandle: 0,
-                 lastDraw: 0, frames: 0, failed: false, noFrameCallbacks: false };
+                 lastDraw: 0, frames: 0, failed: false, noFrameCallbacks: false, bar: null };
+      mirror.bar = makeBar(video, mirror);
       mirrors.set(video, mirror);
     }
     if (!mirror.frameHandle && !mirror.timerHandle) {
@@ -159,6 +178,7 @@
     if (!mirror) return;
     stop(video);
     if (mirror.canvas.parentNode) mirror.canvas.parentNode.removeChild(mirror.canvas);
+    if (mirror.bar && mirror.bar.parentNode) mirror.bar.parentNode.removeChild(mirror.bar);
     mirrors.delete(video);
   }
 
@@ -219,7 +239,19 @@
     if (fullElement === element) return;
     if (fullElement) unfill();
     fullElement = element;
-    saved = { style: element.getAttribute('style'), html: document.documentElement.style.overflow, inner: null, innerStyle: null };
+    saved = { style: element.getAttribute('style'), html: document.documentElement.style.overflow, inner: null, innerStyle: null,
+              ancestors: [] };
+    // An ancestor with a transform, filter, perspective or containment makes position:fixed
+    // relative to itself, and the "full screen" box would sit inside it: lift those while filled.
+    for (var a = element.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+      var cs = getComputedStyle(a);
+      if (cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
+          /paint|layout|strict|content/.test(cs.contain || '') || /transform|filter|perspective/.test(cs.willChange || '')) {
+        saved.ancestors.push({ el: a, style: a.getAttribute('style') });
+        a.setAttribute('style', (a.getAttribute('style') || '') + ';transform:none!important;filter:none!important;' +
+          'perspective:none!important;contain:none!important;will-change:auto!important;');
+      }
+    }
     element.setAttribute('style', (saved.style || '') + ';' + FILL);
     if (element instanceof HTMLVideoElement) {
       element.style.setProperty('object-fit', 'contain', 'important');
@@ -236,7 +268,9 @@
     document.documentElement.style.overflow = 'hidden';
     window.scrollTo(0, 0);
     fireChange(element);
+    mirrors.forEach(function (m, v) { place(v, m); });
     if (window !== window.top) try { window.parent.postMessage({ __afterglowFill: true }, '*'); } catch (e) { /* detached */ }
+    else post({ event: 'videofill', on: true });
   }
 
   function unfill() {
@@ -246,11 +280,16 @@
     if (saved.inner) {
       if (saved.innerStyle === null) saved.inner.removeAttribute('style'); else saved.inner.setAttribute('style', saved.innerStyle);
     }
+    saved.ancestors.forEach(function (x) {
+      if (x.style === null) x.el.removeAttribute('style'); else x.el.setAttribute('style', x.style);
+    });
     document.documentElement.style.overflow = saved.html;
     fullElement = null;
     saved = null;
     fireChange(element);
+    mirrors.forEach(function (m, v) { place(v, m); });
     if (window !== window.top) try { window.parent.postMessage({ __afterglowFill: false }, '*'); } catch (e) { /* detached */ }
+    else post({ event: 'videofill', on: false });
   }
 
   // A frame below asks for the window: fill it with that frame's element here, and on up.
@@ -314,6 +353,177 @@
   getter(Document.prototype, 'webkitIsFullScreen', function () { return !!fullElement; });
   getter(HTMLVideoElement.prototype, 'webkitSupportsFullscreen', function () { return true; });
   getter(HTMLVideoElement.prototype, 'webkitDisplayingFullscreen', function () { return fullElement === this; });
+
+
+  // ---- Our own controls -----------------------------------------------------------------------
+  //
+  // The app's taps are synthetic events (afterglow-helper.js): pages may ignore them where they
+  // check isTrusted (YouTube's Skip, its scrubber, which also wants a drag). A bar of our own over
+  // the video's top edge answers them: back and forward 10 s, play/pause, a strip to tap to seek,
+  // full screen, Skip when the site offers one, and the app's player for an http(s) video. It
+  // shows for four seconds after a tap, and while the video is paused.
+
+  var barUntil = 0;
+  document.addEventListener('pointerdown', function () { barUntil = Date.now() + 4000; }, true);
+  document.addEventListener('click', function () { barUntil = Date.now() + 4000; }, true);
+
+  function barWanted(video) { return video.paused || Date.now() < barUntil || !!fullElement; }
+
+  function skipButton() {
+    var b = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, ' +
+                                   '.ytp-ad-skip-button-container button, [class*="skip-ad"] button, button[class*="skip-ad"]');
+    return b && b.offsetParent !== null ? b : null;
+  }
+
+  function playerOf(video) {
+    return (video.closest && video.closest('.html5-video-player, .video-js, .plyr, .jwplayer, .mejs__container, .vjs-player')) || video;
+  }
+
+  function clock(t) {
+    if (!isFinite(t)) return '--:--';
+    t = Math.max(0, Math.floor(t));
+    var h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
+    return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+
+  function makeBar(video, mirror) {
+    var bar = document.createElement('div');
+    bar.dataset.afterglowVideoBar = '';
+    bar.style.cssText = 'position:absolute;display:none;pointer-events:none;box-sizing:border-box;padding:6px 8px;gap:6px;' +
+      'align-items:center;font:600 15px -apple-system,system-ui,sans-serif;color:#fff;margin:0;border:0;' +
+      'background:linear-gradient(rgba(0,0,0,.55),rgba(0,0,0,0));';
+    function swallow(e) { e.stopPropagation(); }
+    function button(label, action) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = 'pointer-events:auto;flex:none;min-width:44px;height:38px;padding:0 12px;border:0;border-radius:19px;' +
+        'background:rgba(24,24,34,.85);color:#fff;font:inherit;line-height:38px;cursor:pointer;margin:0;';
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'touchstart', 'touchend'].forEach(function (n) { b.addEventListener(n, swallow); });
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        barUntil = Date.now() + 4000;
+        try { action(); } catch (err) { say('control failed: ' + err); }
+        updateBar(video, mirror);
+      });
+      bar.appendChild(b);
+      return b;
+    }
+    mirror.back = button('\u21BA 10', function () { video.currentTime = Math.max(0, video.currentTime - 10); });
+    mirror.play = button('\u23EF', function () { if (video.paused) video.play(); else video.pause(); });
+    mirror.fwd = button('10 \u21BB', function () {
+      video.currentTime = isFinite(video.duration) ? Math.min(video.duration - 0.5, video.currentTime + 10) : video.currentTime + 10;
+    });
+
+    var strip = document.createElement('div');
+    strip.style.cssText = 'pointer-events:auto;flex:1 1 auto;height:38px;position:relative;cursor:pointer;margin:0 4px;min-width:60px;';
+    var track = document.createElement('div');
+    track.style.cssText = 'position:absolute;left:0;right:0;top:16px;height:6px;border-radius:3px;background:rgba(255,255,255,.35);';
+    var done = document.createElement('div');
+    done.style.cssText = 'position:absolute;left:0;top:0;bottom:0;width:0;border-radius:3px;background:#ff2d55;';
+    track.appendChild(done);
+    strip.appendChild(track);
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'touchstart', 'touchend'].forEach(function (n) { strip.addEventListener(n, swallow); });
+    strip.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      barUntil = Date.now() + 4000;
+      var r = strip.getBoundingClientRect();
+      if (r.width > 0 && isFinite(video.duration)) {
+        video.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * video.duration;
+        say('seek to ' + clock(video.currentTime));
+      }
+      updateBar(video, mirror);
+    });
+    bar.appendChild(strip);
+    mirror.done = done;
+
+    mirror.time = document.createElement('span');
+    mirror.time.style.cssText = 'flex:none;pointer-events:none;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px #000;';
+    bar.appendChild(mirror.time);
+
+    mirror.skip = button('Skip ad \u23ED', function () {
+      var b = skipButton();
+      if (b) b.click();
+      // The site offered Skip: if its button ignores our tap, finish the ad it would have skipped.
+      setTimeout(function () {
+        if (skipButton() && isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration;
+      }, 150);
+    });
+    mirror.app = button('\u25B6 Afterglow', function () {
+      try { video.pause(); } catch (e) { /* fine */ }
+      post({ event: 'videofullscreen', src: video.currentSrc || video.src, title: document.title || '' });
+    });
+    mirror.full = button('\u26F6', function () {
+      if (fullElement) exitFull(); else fill(playerOf(video));
+    });
+    return bar;
+  }
+
+  function updateBar(video, mirror) {
+    if (!mirror.bar || mirror.bar.style.display === 'none') return;
+    var d = video.duration;
+    mirror.done.style.width = (isFinite(d) && d > 0 ? Math.min(100, video.currentTime / d * 100) : 0) + '%';
+    mirror.time.textContent = clock(video.currentTime) + ' / ' + clock(d);
+    mirror.play.textContent = video.paused ? '\u25B6' : '\u23F8';
+    mirror.skip.style.display = skipButton() ? '' : 'none';
+    var kind = sourceKind(video);
+    mirror.app.style.display = kind === 'file' || kind === 'hls' ? '' : 'none';
+    mirror.full.textContent = fullElement ? '\u2715' : '\u26F6';
+  }
+
+  // ---- Video in WebGL (a page's own VR player) ------------------------------------------------
+  //
+  // A VR page draws its video through WebGL (texImage2D with the video). WebKit on iOS has left
+  // such textures black for HLS video (bugs.webkit.org 179417), and a cross-origin video without
+  // CORS can't be uploaded at all. An HLS video goes through a 2D canvas first; every first upload
+  // of a video is logged with its kind, and a refused one with the reason.
+
+  var staging = new WeakMap();
+  var glLogged = new WeakSet();
+
+  function viaCanvas(video) {
+    var c = staging.get(video);
+    if (!c) { c = document.createElement('canvas'); staging.set(video, c); }
+    if (c.width !== video.videoWidth || c.height !== video.videoHeight) { c.width = video.videoWidth; c.height = video.videoHeight; }
+    c.getContext('2d').drawImage(video, 0, 0);
+    return c;
+  }
+
+  function hookUpload(proto, name) {
+    if (!proto || !proto[name]) return;
+    var original = proto[name];
+    proto[name] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      var last = args[args.length - 1];
+      if (last instanceof HTMLVideoElement) {
+        var kind = sourceKind(last);
+        if (!glLogged.has(last)) {
+          glLogged.add(last);
+          say('WebGL video ' + kind + ' ' + last.videoWidth + 'x' + last.videoHeight + ' on ' + location.host +
+              (last.crossOrigin ? ' (CORS ' + last.crossOrigin + ')' : ''));
+        }
+        if (kind === 'hls' && last.videoWidth) {
+          try { args[args.length - 1] = viaCanvas(last); } catch (e) { say('WebGL video via canvas failed: ' + e); }
+        }
+      }
+      try {
+        return original.apply(this, args);
+      } catch (e) {
+        if (last instanceof HTMLVideoElement && !last.__afterglowGlError) {
+          last.__afterglowGlError = true;
+          say('WebGL refused the video: ' + e + ' (src ' + String(last.currentSrc).slice(0, 80) + ')');
+        }
+        throw e;
+      }
+    };
+  }
+  [window.WebGLRenderingContext, window.WebGL2RenderingContext].forEach(function (ctx) {
+    if (!ctx) return;
+    hookUpload(ctx.prototype, 'texImage2D');
+    hookUpload(ctx.prototype, 'texSubImage2D');
+  });
 
   // Already playing when the script arrives.
   eachVideo(document, function (video) { if (!video.paused && !video.ended) attach(video); }, 0);
